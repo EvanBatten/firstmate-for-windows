@@ -2142,6 +2142,78 @@ EOF
   pass "forced secondmate teardown refuses duplicated descendant pool slots"
 }
 
+# A descendant superseded on its pool slot by a task whose record is visible in
+# the parent home: the slot's claim names that holder, so the child's own
+# cleanup finishes and the retired home goes, while the holder's slot, claim,
+# and record are left exactly as they were.
+test_secondmate_force_teardown_leaves_a_child_slot_its_visible_holder_claims() {
+  local home subhome childproj childwt pool fakebin log err rc
+  home="$TMP_ROOT/force-superseded-slot-home"
+  subhome="$TMP_ROOT/force-superseded-slot-subhome"
+  childproj="$subhome/projects/alpha"
+  pool="$TMP_ROOT/force-superseded-slot-pool"
+  childwt="$pool/1/alpha"
+  err="$TMP_ROOT/force-superseded-slot.err"
+  mkdir -p "$home/state" "$home/data" "$subhome/state" "$(dirname "$childwt")"
+  fm_git_worktree "$childproj" "$childwt" superseded-child
+  printf '{"worktrees":[{"name":"1","path":"%s"}]}\n' "$childwt" \
+    > "$pool/treehouse-state.json"
+  printf 'task=holder-task\nhome=%s\n' "$home" > "$pool/1/.fm-slot-owner"
+  : > "$childwt/holder-sentinel"
+  printf 'domain\n' > "$subhome/.fm-secondmate-home"
+  cat > "$home/state/domain.meta" <<EOF
+window=firstmate:fm-domain
+worktree=$subhome
+project=$subhome
+harness=echo
+kind=secondmate
+mode=secondmate
+yolo=off
+home=$subhome
+projects=alpha
+EOF
+  printf '%s\n' '- domain - design domain (home: '"$subhome"'; scope: design domain; projects: alpha; added 2026-06-22)' > "$home/data/secondmates.md"
+  cat > "$subhome/state/stale-child.meta" <<EOF
+window=firstmate:fm-stale-child
+worktree=$childwt
+project=$childproj
+harness=echo
+kind=ship
+mode=no-mistakes
+yolo=off
+EOF
+  cat > "$home/state/holder-task.meta" <<EOF
+window=firstmate:fm-holder-task
+worktree=$childwt
+project=$childproj
+harness=echo
+kind=ship
+mode=no-mistakes
+yolo=off
+EOF
+  fakebin=$(make_fake_tmux "$TMP_ROOT/force-superseded-slot-fake")
+  log="$TMP_ROOT/force-superseded-slot-fake/tmux.log"
+
+  set +e
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_FAKE_TMUX_LOG="$log" \
+    FM_FAKE_TMUX_CAPTURE="$TMP_ROOT/force-superseded-slot-fake/pane.txt" \
+    "$ROOT/bin/fm-teardown.sh" domain --force >/dev/null 2>"$err"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] \
+    || fail "forced secondmate teardown refused a child whose slot its visible holder claims: $(cat "$err")"
+  [ ! -d "$subhome" ] || fail "forced secondmate teardown did not remove the retired secondmate home"
+  [ -e "$childwt/holder-sentinel" ] || fail "forced secondmate teardown reset or removed the holder's slot"
+  grep -Fqx 'task=holder-task' "$pool/1/.fm-slot-owner" \
+    || fail "forced secondmate teardown removed or rewrote the holder's slot claim"
+  [ -e "$home/state/holder-task.meta" ] || fail "forced secondmate teardown removed the holder's record"
+  grep -F 'kill-window -t =firstmate:=fm-holder-task' "$log" >/dev/null \
+    && fail "forced secondmate teardown closed the holder's endpoint"
+  grep -F 'holder-task' "$err" >/dev/null \
+    || fail "forced secondmate teardown did not name the task holding the child's slot"
+  pass "forced secondmate teardown clears a child superseded on a slot its visible holder claims"
+}
+
 test_secondmate_force_teardown_preserves_child_on_unproven_lock() {
   local home subhome childproj childwt fakebin log err rc lock
   home="$TMP_ROOT/force-lock-home"
@@ -3202,6 +3274,7 @@ test_secondmate_teardown_refuses_failed_leased_home_return
 test_secondmate_teardown_removes_plain_clone_home_without_treehouse_return
 test_secondmate_force_teardown_discards_child_work
 test_secondmate_force_teardown_refuses_duplicated_child_slot
+test_secondmate_force_teardown_leaves_a_child_slot_its_visible_holder_claims
 test_secondmate_force_teardown_preserves_child_on_unproven_lock
 test_secondmate_force_teardown_allows_non_state_operational_dir_symlinks_inside_home
 test_secondmate_force_teardown_refuses_operational_dir_symlink_outside_home
