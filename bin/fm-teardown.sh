@@ -95,34 +95,40 @@
 # name a slot a DIFFERENT live task now holds. Cleanup kills every process under
 # that path and hard-resets it before returning it, so releasing a slot that is
 # not genuinely this task's destroys another worker's live work. Before the first
-# cleanup step, teardown verifies record exclusivity: no OTHER task record in
-# this home or any locally registered Firstmate home may name the same live path
-# in its worktree= or home=. One live path with two task records is the reuse
-# collision itself, whichever record is stale.
-# That scan alone cannot prove THIS record is the current owner, because the task
-# that took the slot next may leave no record it can reach - its own worker may
-# have exited and its record been cleaned up, or it may live in a home this
-# machine does not register - which is how a released-then-reassigned slot was
-# returned out from under a live worker (observed 2026-09-07). So teardown also
-# reads the slot's own owner claim, written by bin/fm-spawn.sh at the moment the
-# slot is taken and dropped here once it is genuinely returned; bin/fm-wake-lib.sh
-# owns the claim, its location, and its states. A claim naming another task is
-# proof of reassignment: the slot is no longer this task's, so teardown warns,
-# names the claimant, and then finishes only this task's own cleanup - endpoint,
-# status, records, checks, backlog - while every step that would read or touch
-# that slot is skipped: no process kill under it, no dirty or landed-work
-# inspection of it, no branch or hook removal in it, no Treehouse return, and
-# never the other task's claim. Skipping the inspection discards nothing of this
-# task's: whatever unlanded work it had in that slot was already destroyed when
-# the pool handed the slot on. Refusing instead would strand the record, because
-# bin/fm-backend.sh's endpoint validation refuses an empty or missing worktree=
-# unconditionally, so there is no line an operator could clear to get past it.
+# cleanup step, teardown settles whose slot it is from two records, in this order.
+# First it reads the slot's own owner claim, written by bin/fm-spawn.sh at the
+# moment the slot is taken and dropped here once it is genuinely returned;
+# bin/fm-wake-lib.sh owns the claim, its location, and its states. A claim naming
+# another task is proof of reassignment: the slot is no longer this task's, so
+# teardown warns, names the claimant, and then finishes only this task's own
+# cleanup - endpoint, status, records, checks, backlog - while every step that
+# would read or touch that slot is skipped: no process kill under it, no dirty
+# or landed-work inspection of it, no branch or hook removal in it, no Treehouse
+# return, and never the other task's claim. Skipping the inspection discards
+# nothing of this task's: whatever unlanded work it had in that slot was already
+# destroyed when the pool handed the slot on. Refusing instead would strand the
+# record, because bin/fm-backend.sh's endpoint validation refuses an empty or
+# missing worktree= unconditionally, so there is no line an operator could clear
+# to get past it. That holds whether or not the claimant's own record is
+# visible, which inside one home it always is, so the records a slot's reuse
+# left behind clear first and in any order.
 # A claim that cannot be read proves nothing either way and refuses; inspect or
 # repair the claim file at the printed path and re-run - never remove it, since
-# an absent claim proceeds and would return a slot that may be another task's. An
-# absent claim - a slot taken before claims existed, or already returned - keeps
-# exactly the record-scan protection it had before, because refusing it would
-# strand every task in flight across that change on no evidence at all.
+# an absent claim proceeds and would return a slot that may be another task's.
+# Second, and only when the slot is still this task's to return - its own claim,
+# or an absent one from a slot taken before claims existed or already returned -
+# teardown verifies record exclusivity: no OTHER task record in this home or any
+# locally registered Firstmate home may name the same live path in its
+# worktree= or home=. One live path with two task records is the reuse collision
+# itself, so the holder of a slot refuses for as long as any other record still
+# names it, and an absent claim keeps exactly the record-scan protection it had
+# before claims existed, because refusing it would strand every task in flight
+# across that change on no evidence at all. That scan alone could never prove
+# THIS record is the current owner, because the task that took the slot next may
+# leave no record it can reach - its own worker may have exited and its record
+# been cleaned up, or it may live in a home this machine does not register -
+# which is how a released-then-reassigned slot was returned out from under a
+# live worker (observed 2026-09-07); the claim is what answers that.
 # Why Treehouse's own state cannot answer this for crewmate slots, and why the
 # claim file sits on top of it, is owned by bin/fm-wake-lib.sh's slot-owner
 # claim comment.
@@ -2424,7 +2430,8 @@ require_exclusive_task_worktree_slot() {
 # does not register. The claim closes that gap from the other side - it names the
 # task that actually took the slot, and it is written under the same project lock
 # that allocates it - so a claim naming another task is proof the slot was
-# reassigned after this record was written.
+# reassigned after this record was written. Callers therefore read the claim
+# first and run the record scan only when it leaves the slot with this task.
 #
 # A claim naming another task does not refuse: it means the slot is no longer
 # this task's, so the record's own cleanup proceeds and every slot step is
@@ -3000,11 +3007,11 @@ preflight_descendant_treehouse_slots() {
       continue
     fi
     fm_backend_validate_task_endpoint "$meta" "$task_id" || return 1
-    require_exclusive_worktree_slot_record "$meta" "$task_id" "$state" "$worktree" || return 1
     owner_rc=0
     require_owned_worktree_slot_record "$task_id" "$worktree" || owner_rc=$?
     case "$owner_rc" in
-      0|"$TEARDOWN_SLOT_REASSIGNED_RC") ;;
+      0) require_exclusive_worktree_slot_record "$meta" "$task_id" "$state" "$worktree" || return 1 ;;
+      "$TEARDOWN_SLOT_REASSIGNED_RC") ;;
       *) return 1 ;;
     esac
   done
@@ -3350,8 +3357,10 @@ remove_secondmate_registry_entry() {
   return "$rc"
 }
 
-require_exclusive_task_worktree_slot || exit 1
 require_owned_task_worktree_slot || exit 1
+if teardown_owns_worktree; then
+  require_exclusive_task_worktree_slot || exit 1
+fi
 
 validate_pr_poll_cleanup "$STATE" "$ID" || exit 1
 
